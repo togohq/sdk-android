@@ -84,7 +84,7 @@ public object Togo {
     client { it.track(eventName ?: "", copy) }
   }
 
-  /** The signed-in user: your opaque account id, never an email address. A different id first does what [reset] does. */
+  /** The signed-in user: your account id — preferably not an email address, which changes and rides on every event. A different id first does what [reset] does. */
   @JvmStatic
   public fun identify(userId: String?) {
     // A null id is refused as an empty one: user_id_invalid, and nothing changes.

@@ -19,7 +19,7 @@ package ai.togohq.core
 internal const val SDK_NAME = "sdk-android"
 
 /** The library's own semver, set by the release. The first published version is 1.0.0. */
-internal const val SDK_VERSION = "1.2.0"
+internal const val SDK_VERSION = "1.3.0"
 
 /**
  * The `sdk` a batch names: this SDK's own, or a wrapper's built over it.

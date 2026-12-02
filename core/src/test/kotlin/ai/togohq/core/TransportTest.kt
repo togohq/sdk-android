@@ -85,7 +85,10 @@ class TransportTest {
   @Test fun aRedirectIsAnsweredNotFollowed() {
     status = 301
     redirectTo = "http://127.0.0.1:${server.address.port}/elsewhere"
-    assertEquals(301, post(url).status)
+    val response = post(url)
+    assertEquals(301, response.status)
+    // Where it points, for the engine to decide.
+    assertEquals(redirectTo, response.location)
   }
 
   @Test fun aServerErrorIsAStatusNotAThrow() {

@@ -383,11 +383,27 @@ internal class Engine(
       return
     }
     inFlight = true
+    upload(body, url, entries, 0, completion)
+  }
+
+  /**
+   * One upload, and the 307 or 308 redirects it follows to the same host: the
+   * same body POSTed again, at most [MAX_REDIRECTS] times. Anything else — and a
+   * redirect past that — is the answer [handle] reads.
+   */
+  private fun upload(body: ByteArray, url: URL, entries: List<EventQueue.Entry>, hops: Int, completion: (() -> Unit)?) {
     transport.post(url, options.writeKey, body) { response ->
       executor.execute {
-        inFlight = false
-        handle(response, entries)
-        completion?.invoke()
+        // Never a new request once the client stopped or consent was withdrawn
+        // while this one was out: the answer is handled, the redirect is not.
+        val next = if (hops < MAX_REDIRECTS && !disabled && consent.permitted) sameHostRedirect(url, response) else null
+        if (next != null) {
+          upload(body, next, entries, hops + 1, completion)
+        } else {
+          inFlight = false
+          handle(response, entries)
+          completion?.invoke()
+        }
       }
     }
   }
@@ -948,17 +964,18 @@ internal class Engine(
     }
     if (status != 202 && status !in 400..499) {
       // Not an answer from the edge, which only ever says 202, 4xx or 5xx: a
-      // redirect (a custom endpoint behind http→https, a proxy that moved), a
-      // captive portal's 200 with its own page, or something stranger. Never
-      // read as delivered — that would drop the batch with no error anywhere,
-      // and a portal would swallow the whole backlog behind it. Kept and
-      // retried, and said once, since a retry only helps if the cause was
-      // transient.
+      // redirect not followed above (a 301, 302 or 303, another host, a fourth
+      // hop), a captive portal's 200 with its own page, or something stranger.
+      // Never read as delivered — that would drop the batch with no error
+      // anywhere, and a portal would swallow the whole backlog behind it. Kept
+      // and retried, and said once, naming where a redirect points, since a
+      // retry only helps if the cause was transient.
       if (!warnedUnexpectedStatus) {
         warnedUnexpectedStatus = true
+        val to = if (status in 300..399) " (a redirect to ${response.location ?: "no address"})" else ""
         log.log(
-          "the ingest endpoint answered $status, not 202; ${entries.size} event(s) are kept and " +
-            "retried. Point endpoint at the URL that answers, not one that redirects.",
+          "the ingest endpoint answered $status$to, not 202; ${entries.size} event(s) are kept " +
+            "and retried. Point endpoint at the URL that answers, not one that redirects.",
         )
       }
       retry(backoffSeconds())
@@ -1052,6 +1069,33 @@ internal class Engine(
      */
     const val MAX_FLUSH_ATTEMPTS = 8
     const val MAX_BACKOFF_SECONDS = 300.0
+    /** How many 307 or 308 redirects one upload follows before keeping the batch. */
+    const val MAX_REDIRECTS = 3
+
+    /**
+     * Where a 307 or 308 points, when that is the same place — the same host and
+     * port, `http` to `https` on the default ports included, `https` to `http`
+     * never — so the write key goes only where the app pointed it. A 301, 302 or
+     * 303 would turn the POST into a GET, so it is never followed.
+     */
+    internal fun sameHostRedirect(from: URL, response: TransportResponse): URL? {
+      if (response.status != 307 && response.status != 308) return null
+      val location = response.location ?: return null
+      val to = try {
+        URL(from, location)
+      } catch (_: java.net.MalformedURLException) {
+        return null
+      }
+      val scheme = to.protocol.lowercase()
+      if (scheme != "https" && scheme != "http") return null
+      if (from.protocol.lowercase() == "https" && scheme != "https") return null
+      if (!to.host.equals(from.host, ignoreCase = true)) return null
+      val source = from.protocol.lowercase()
+      val upgrade = source == "http" && from.effectivePort() == 80 && scheme == "https" && to.effectivePort() == 443
+      return if (to.effectivePort() == from.effectivePort() || upgrade) to else null
+    }
+
+    private fun URL.effectivePort(): Int = if (port != -1) port else defaultPort
     /** How recent an install must be for a launch with no identity record to be one: seven days. */
     const val INSTALL_WINDOW_MS = 7L * 86_400_000L
   }

@@ -20,6 +20,7 @@ cases an analytics pipeline fails silently on.
 | `native/*.json`              | One app's life on one device, for native SDKs only ([`native-scenario.schema.json`](native-scenario.schema.json))          |
 | `expected-native/`           | Each native scenario's batches, recorded by the Swift runner ([Native scenarios](#native-scenarios))                       |
 | `fixtures/property-cap.json` | Key sets every SDK's property cap is checked against: past 256, which keys survive in UTF-16 code-unit order               |
+| `fixtures/responses.json`    | Each answer an upload can get — every status, a redirect, no answer at all — and the outcome every SDK owes it             |
 
 ## Running one
 
@@ -270,6 +271,67 @@ driving the core's activity counter exactly as the Android adapter does: a `fore
 The native format names no install time, which Android's install rule reads (`$app_installed` only
 for an install at most seven days old), so the runner takes the first `launch` as the install —
 every native scenario's first launch is a new one — and the iOS goldens match unchanged.
+
+## Adding an SDK
+
+The steps that bring a new SDK under the three shared checks — these scenarios,
+`fixtures/property-cap.json` and `fixtures/responses.json`. They point at the sections above rather
+than restating them; follow them in order, whether a person or an agent is doing it.
+
+1. **Decide what kind of SDK it is**, because that decides what it replays:
+
+   | Kind                         | Replays                                                                                           | Example                     |
+   | ---------------------------- | ------------------------------------------------------------------------------------------------- | --------------------------- |
+   | Device SDK, web              | `scenarios/`, and records `expected/`                                                             | `sdk-browser`, the recorder |
+   | Device SDK, native           | `scenarios/`' device steps against `expected/` under a projection; `native/` → `expected-native/` | `sdk-ios`, `sdk-android`    |
+   | Server SDK sharing a runner  | the `server` actor's steps, run by the browser runner                                             | `sdk-node`                  |
+   | Server SDK, another language | the server batches in `expected/`, byte for byte; no scenario runner                              | `sdk-dotnet`                |
+   | Wrapper SDK                  | none of its own                                                                                   | `sdk-solar2d`               |
+
+   Every runtime SDK's own tests also loop over `fixtures/responses.json`, and its property cap
+   is checked against `fixtures/property-cap.json`. A **wrapper** needs neither: delivery, the queue and
+   every answer from the edge belong to the native SDK it wraps, which is held to all three. What
+   the wrapper **translates** on the way through — option names, consent states, property values,
+   the `onError` codes it hands back — is held by the wrapper's own tests, and that is owed, not
+   optional, since a difference there reaches the app while both native SDKs pass. A server SDK in
+   another language is far cheaper than a scenario runner: no planner, no clock model, a replay of
+   the recorded batches.
+
+2. **A scenario runner ports**, for the kinds that run scenario files:
+   - the planner and validator from `sdks/browser/scripts/scenarios/format.mjs` — `include`, `at`,
+     the seeded 2–20 s gaps and visitor placement — with `mulberry32` exact in **unsigned 32-bit
+     arithmetic**, since one wrong bit shifts every `clientEventTs` ([the Swift runner](#a-second-sdk-the-swift-runner)
+     and [the Kotlin runner](#a-third-sdk-the-kotlin-runner) are worked examples in typed languages);
+   - **an unknown verb fails the load, never a skip**: a runner that cannot perform one is behind,
+     not exempt;
+   - the driver: a virtual clock, the network held until the end, one storage per `device`, `flush`
+     as a mid-scenario release, recording under a test key;
+   - a `Projection`, the only place anything is removed before comparing, each removal a row in
+     the runner's table above with its reason. A new removal is a change to the contract.
+
+3. **One test loops over `fixtures/responses.json`** through the transport the SDK already fakes,
+   and checks each case's outcome. An SDK whose transport follows every redirect itself (the
+   browser's `fetch`) reads `byTransport.follows`; any other reads `refuses`, answers every redirect
+   in its transport, and follows a 307 or 308 to the same host and port itself (`http` to `https` on
+   the default ports included), at most `maxRedirects` hops, under one deadline, and never once the
+   client stopped or consent was withdrawn. Give a redirect's target a path of its own, so a request
+   that followed one is told apart from a fresh upload.
+
+4. **Guard every loop against passing on nothing.** Each test first asserts it found what it
+   compares — the existing ones count scenarios, server batches and fixture cases — or a moved
+   directory leaves every assertion iterating over nothing, and passing.
+
+5. **Find the files from both layouts**: `../scenarios` beside the SDK here, and inside it once it
+   is its own repository, as the iOS and Android suites already do.
+
+6. **Wire it into the SDK's own test command** — `npm test`, `swift test`, `./gradlew check`,
+   `dotnet test` — never only a script above `sdks/`, so the check survives extraction.
+
+7. **Never write the goldens from the new SDK.** Only the browser records `expected/`, and the
+   first native SDK recorded `expected-native/`; a difference is a bug in the new SDK, never a new
+   golden. Re-recording is one command per set (`npm run scenarios:record` in `sdks/browser`,
+   `swift run togo-scenarios --record-native` in `sdks/ios`): read the diff, because a broken rule
+   looks like a plausible new golden.
 
 ## Native scenarios
 

@@ -179,7 +179,7 @@ class DeliveryTest {
       assertTrue("$status: a retry is scheduled", (h.executor.timers.lastOrNull() ?: 0.0) > 0)
       assertTrue("$status: no error, since nothing was lost", h.errors.isEmpty())
       h.flush()
-      assertEquals("$status: said once", 1, h.logs.count { it.contains("answered $status, not 202") })
+      assertEquals("$status: said once", 1, h.logs.count { it.contains("answered $status") && it.contains("not 202") })
       h.flush()
       assertEquals("$status: delivered once the endpoint answers", 3, h.network.sent.size)
       assertEquals(h.network.sent[0].ids(), h.network.sent[2].ids())

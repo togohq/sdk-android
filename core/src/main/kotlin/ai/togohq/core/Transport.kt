@@ -24,6 +24,8 @@ internal data class TransportResponse(
    * aged out.
    */
   val failure: String? = null,
+  /** A redirect's `Location`, as sent: where a 3xx points. The engine follows a 307 or 308 to the same host and names any other in its log. */
+  val location: String? = null,
 )
 
 /** The network, as one call. An interface so the scenario runner can hold it offline and a test can answer 503. */
@@ -50,7 +52,8 @@ internal class HttpTransport(private val timeoutMs: Int = 30_000) : Transport {
         doOutput = true
         useCaches = false
         // A redirect is answered, never followed: followed, a POST can come
-        // back as a GET's 200 from a page that never saw the batch.
+        // back as a GET's 200 from a page that never saw the batch. The engine
+        // decides, and follows only a 307 or 308 to the same host itself.
         instanceFollowRedirects = false
         connectTimeout = timeoutMs
         readTimeout = timeoutMs
@@ -66,7 +69,12 @@ internal class HttpTransport(private val timeoutMs: Int = 30_000) : Transport {
       } catch (_: IOException) {
         null
       }
-      TransportResponse(status, connection.getHeaderField("Retry-After")?.trim()?.toDoubleOrNull(), answer)
+      TransportResponse(
+        status,
+        connection.getHeaderField("Retry-After")?.trim()?.toDoubleOrNull(),
+        answer,
+        location = connection.getHeaderField("Location"),
+      )
     } catch (e: Exception) {
       classify(e)
     } finally {

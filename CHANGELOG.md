@@ -5,6 +5,23 @@ Every notable change to the Togo AI Android SDK, `ai.togohq:sdk-android`. The fo
 [Semantic Versioning](https://semver.org/): each version is published to
 `https://maven.togohq.ai` and tagged in this repository.
 
+## [1.3.0] - 2026-12-02
+
+Version 1.3.0 follows an endpoint's same-host 307 or 308 redirect, so a custom endpoint behind an
+http to https redirect delivers.
+
+### Added
+
+- A **307 or 308 redirect to the same host and port** is followed, the same batch posted again, at
+  most three hops. **http to https** on the default ports counts as the same host.
+
+### Changed
+
+- **Any other redirect** (a 301, 302 or 303, another host or port, https to http, or a fourth hop)
+  keeps the batch and retries it, and the one warning now names where the redirect points.
+- A redirect is **not followed after consent is withdrawn** while the upload is in flight.
+- The **`identify()`** documentation says a non-email user id is preferred, not required.
+
 ## [1.2.0] - 2026-11-26
 
 Version 1.2.0 introduces experiment management with offline support and improves error handling.

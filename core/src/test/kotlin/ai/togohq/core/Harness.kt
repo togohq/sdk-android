@@ -21,6 +21,8 @@ internal class FakeClock : Clock {
 /** A network the test answers. Once the answers are used up, every upload is a 202. */
 internal class FakeNetwork : Transport {
   val answers = ArrayDeque<TransportResponse>()
+  /** Answers by where the upload went, ahead of [answers]: for a test that tells a redirect's target from the endpoint. */
+  var respond: ((URL) -> TransportResponse)? = null
   val sent = ArrayList<JsonValue.Obj>()
   val urls = ArrayList<URL>()
   val keys = ArrayList<String>()
@@ -56,6 +58,10 @@ internal class FakeNetwork : Transport {
     keys.add(writeKey)
     if (holds) {
       held.add(completion)
+      return
+    }
+    respond?.let {
+      completion(it(url))
       return
     }
     completion(answers.removeFirstOrNull() ?: accepted)
