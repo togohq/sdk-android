@@ -363,6 +363,19 @@ class SurfaceTest {
     }
   }
 
+  /** The shared cases every SDK's email check answers alike. */
+  @Test fun theEmailCheckAnswersTheSharedCases() {
+    val library = java.io.File(System.getProperty("togo.library") ?: java.io.File("..").absolutePath).absoluteFile
+    val own = java.io.File(library, "scenarios/fixtures/email-cases.json")
+    val file = if (own.exists()) own else java.io.File(library.parentFile, "scenarios/fixtures/email-cases.json")
+    val fixture = JsonValue.parse(file.readBytes()) as JsonValue.Obj
+    for ((key, holdable) in listOf("emails" to false, "notEmails" to true)) {
+      val texts = (fixture[key] as JsonValue.Arr).values.map { (it as JsonValue.Str).value }
+      assertTrue(texts.isNotEmpty())
+      for (text in texts) assertEquals(text, holdable, Names.isHoldable(text))
+    }
+  }
+
   /** The cut counts UTF-16 code units, as the server does, and never splits a surrogate pair. */
   @Test fun truncationCountsCodeUnitsAndKeepsSurrogatePairsWhole() {
     val limit = Wire.maxEnvelopePropertyValueLength

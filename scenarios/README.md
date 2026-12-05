@@ -20,11 +20,12 @@ cases an analytics pipeline fails silently on.
 | `native/*.json`              | One app's life on one device, for native SDKs only ([`native-scenario.schema.json`](native-scenario.schema.json))          |
 | `expected-native/`           | Each native scenario's batches, recorded by the Swift runner ([Native scenarios](#native-scenarios))                       |
 | `fixtures/property-cap.json` | Key sets every SDK's property cap is checked against: past 256, which keys survive in UTF-16 code-unit order               |
+| `fixtures/email-cases.json`  | Texts that hold an email address and texts that do not; every SDK's email check answers them alike                         |
 | `fixtures/responses.json`    | Each answer an upload can get — every status, a redirect, no answer at all — and the outcome every SDK owes it             |
 
 ## Running one
 
-From `sdks/browser`, after `npm run build`:
+From the browser SDK (`browser/` in togohq/sdks), after `npm run build`:
 
 ```bash
 node scripts/run-scenario.mjs trial_converts --endpoint http://127.0.0.1:8788 --write-key togo_pkl_…
@@ -89,7 +90,7 @@ Strings may use `{{userId}}` (unique per run and visitor), `{{n}}` (the visitor'
 the format can perform it**, never ahead of one.
 
 `scenario.schema.json` is for editors; the runner's validator
-([`sdks/browser/scripts/scenarios/format.mjs`](../browser/scripts/scenarios/format.mjs)) is the authority and
+([`browser/scripts/scenarios/format.mjs`](../browser/scripts/scenarios/format.mjs) in togohq/sdks) is the authority and
 refuses more: an absolute `at` without `expectRejected`, a span the window cannot hold, more than
 one upload's worth of events on a device, an unknown verb, key or `init` option, a server step
 that is not a `track` or names a device, a `$` name, a nested property, a circular or missing
@@ -215,13 +216,12 @@ anything a real browser engine does differently from the jar above.
 
 ## A second SDK: the Swift runner
 
-`sdks/ios` replays the same files through its Swift core, with no simulator and on Linux too. The
+The iOS SDK (togohq/sdk-ios) replays the same files through its Swift core, with no simulator and on Linux too. The
 runner is the `TogoScenarios` target — a port of `format.mjs`'s planner, exact down to `mulberry32`
 in unsigned 32-bit arithmetic, since the seeded gaps decide every `clientEventTs` — and its test
-replays every scenario on `swift test`:
+replays every scenario on `swift test`, from the root of togohq/sdk-ios:
 
 ```bash
-cd sdks/ios
 swift test                                # every scenario against expected/, among the suite
 swift run togo-scenarios                  # the same check, one line per scenario
 swift run togo-scenarios --print bounce   # the recorded batches, projected
@@ -229,7 +229,7 @@ swift run togo-scenarios --print bounce   # the recorded batches, projected
 
 **It never writes `expected/`** (it does write `expected-native/`, below). The browser SDK records the goldens; the Swift runner reads them
 and must reproduce them, through one documented projection (`Projection` in
-`sdks/ios/Sources/TogoScenarios/Normalize.swift`) that removes only what a phone cannot match:
+`Sources/TogoScenarios/Normalize.swift` in togohq/sdk-ios) that removes only what a phone cannot match:
 
 | Removed              | From          | Because                                                                                   |
 | -------------------- | ------------- | ----------------------------------------------------------------------------------------- |
@@ -247,13 +247,12 @@ can perform it. The three scenarios with only `server` steps compare as empty on
 
 ## A third SDK: the Kotlin runner
 
-`sdks/android` replays the same files through its Kotlin core, on a plain JVM with no emulator and
+The Android SDK (togohq/sdk-android) replays the same files through its Kotlin core, on a plain JVM with no emulator and
 no Android SDK. The runner lives in the core's test sources (`core/src/test/kotlin/ai/togohq/scenarios`)
 — a port of the same planner, `mulberry32` in wrapping 32-bit `Int` arithmetic — and its test
-replays every scenario on `./gradlew build check`:
+replays every scenario on `./gradlew build check`, from the root of togohq/sdk-android:
 
 ```bash
-cd sdks/android
 ./gradlew :core:test                                    # every scenario against expected/, among the suite
 ./gradlew :core:scenarios                               # the same check, one line per scenario
 ./gradlew :core:scenarios --args="--print bounce"       # the recorded batches, projected
@@ -298,7 +297,7 @@ than restating them; follow them in order, whether a person or an agent is doing
    the recorded batches.
 
 2. **A scenario runner ports**, for the kinds that run scenario files:
-   - the planner and validator from `sdks/browser/scripts/scenarios/format.mjs` — `include`, `at`,
+   - the planner and validator from the browser SDK's `scripts/scenarios/format.mjs` — `include`, `at`,
      the seeded 2–20 s gaps and visitor placement — with `mulberry32` exact in **unsigned 32-bit
      arithmetic**, since one wrong bit shifts every `clientEventTs` ([the Swift runner](#a-second-sdk-the-swift-runner)
      and [the Kotlin runner](#a-third-sdk-the-kotlin-runner) are worked examples in typed languages);
@@ -329,8 +328,8 @@ than restating them; follow them in order, whether a person or an agent is doing
 
 7. **Never write the goldens from the new SDK.** Only the browser records `expected/`, and the
    first native SDK recorded `expected-native/`; a difference is a bug in the new SDK, never a new
-   golden. Re-recording is one command per set (`npm run scenarios:record` in `sdks/browser`,
-   `swift run togo-scenarios --record-native` in `sdks/ios`): read the diff, because a broken rule
+   golden. Re-recording is one command per set (`npm run scenarios:record` in the browser SDK,
+   `swift run togo-scenarios --record-native` in the iOS SDK): read the diff, because a broken rule
    looks like a plausible new golden.
 
 ## Native scenarios
@@ -343,8 +342,9 @@ cannot perform any of them, so these files live in their own directory: the brow
 `sdk-node` never list them, and `scenarios/` keeps its rule that a verb is added only when every SDK
 reading the format can perform it.
 
+From the root of togohq/sdk-ios:
+
 ```bash
-cd sdks/ios
 swift test                                   # every native scenario against expected-native/, among the suite
 swift run togo-scenarios app_updated         # the same check, for one
 swift run togo-scenarios --record-native     # re-record expected-native/, then read the diff
@@ -368,5 +368,5 @@ scenario, so the background flushes fail like an offline phone's and each event 
 its real `clientEventTs`; a batch never mixes two app builds. What a native scenario does **not**
 cover is what no runner can fake honestly — a device locked before its first unlock, an IDFV that
 is nil, the files' backup and protection flags — and those are the SDK's own tests
-(`sdks/ios/Tests/TogoCoreTests/LifecycleTests.swift`, `IdentityFileTests.swift`; in `sdks/android`,
+(`Tests/TogoCoreTests/LifecycleTests.swift`, `IdentityFileTests.swift` in togohq/sdk-ios; in togohq/sdk-android,
 `LifecycleTest.kt`, `IdentityFileTest.kt` and the adapter's Robolectric `AdapterTest.kt`).

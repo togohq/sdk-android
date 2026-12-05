@@ -24,8 +24,9 @@ dependencies {
 
 Every file there is signed by the release key, and a published version is never replaced.
 
-Android 5.0 (API 21) or later. The Kotlin standard library is its only dependency: no AndroidX, no
-coroutines, no OkHttp, no Google Play services.
+Android 5.0 (API 21) or later, and Kotlin 2.1 or later for an app written in Kotlin. The Kotlin
+standard library is its only dependency: no AndroidX, no coroutines, no OkHttp, no Google Play
+services.
 
 ## Use
 

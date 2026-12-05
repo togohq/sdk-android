@@ -34,7 +34,10 @@ public class TogoConfig private constructor(builder: Builder) {
   public val onDenied: TogoOnDenied = builder.onDenied
   /** The pending buffer's bound, oldest dropped. Default 100. */
   public val consentBufferMaxEvents: Int = builder.consentBufferMaxEvents
-  /** Properties on every `track()` event. An event's own value for a key wins, and the collision is logged once. */
+  /**
+   * Properties on every `track()` event. An event's own value for a key wins, and the collision is logged once.
+   * Define each one like any other event property: list it in every event's definition.
+   */
   public val defaultProperties: Map<String, Any?> = builder.defaultProperties
   /**
    * Your app's version and build. Read from the package (`versionName`,
@@ -112,6 +115,11 @@ public class TogoPersonProperties private constructor(builder: Builder) {
   internal val set: Map<String, Any?>? = builder.set
   internal val setOnce: Map<String, Any?>? = builder.setOnce
   internal val unset: List<String>? = builder.unset
+
+  /** Nothing to change, so nothing is sent. */
+  internal val isEmpty: Boolean
+    get() = email == null && name == null && !removeEmail && !removeName &&
+      set.isNullOrEmpty() && setOnce.isNullOrEmpty() && unset.isNullOrEmpty()
 
   public class Builder {
     internal var email: String? = null

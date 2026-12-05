@@ -111,6 +111,7 @@ internal class Engine(
    * a write; kept in memory otherwise, and written at the first moment it does.
    */
   private var userId: String? = null
+  val signedInUser = SignedInUser()
   /** The working copy of the identity record, loaded at the first moment consent permits reading the device. */
   private var record = IdentityRecord()
   private var loaded = false
@@ -168,7 +169,7 @@ internal class Engine(
   // The public surface.
 
   /** Send an event. Returns the `eventId` it queued (or holds), or `null` when nothing will be sent. */
-  fun track(eventName: String, properties: Map<String, Any?>? = null): String? {
+  fun track(eventName: String, properties: Map<String, Any?>? = null, eventId: String = randomId()): String? {
     if (eventName.isEmpty() || eventName.length > Wire.maxEventNameLength) {
       val named = eventName.isNotEmpty()
       report(
@@ -203,18 +204,26 @@ internal class Engine(
         report(code, message, emptyList(), eventName, property)
       } ?: emptyMap()
     }
-    return submit(eventName, checked, null, options.timezone, drops)
+    return submit(eventName, checked, null, options.timezone, drops, eventId)
   }
+
+  /**
+   * Whether [track] sends nothing for this name. Reads only what never changes,
+   * so a caller off the engine's thread can ask before it answers.
+   */
+  fun refusesName(eventName: String): Boolean =
+    eventName.isEmpty() || eventName.length > Wire.maxEventNameLength ||
+      Reserved.checkName(eventName, options.writeKey)?.send == false
 
   /**
    * The authenticated identity. The same user again sends nothing; a new one
    * sends one `$identify`; a different one is a missed logout, so it resets first.
    */
-  fun identify(id: String): String? {
+  fun identify(id: String, eventId: String = randomId()): String? {
     // Refused here, per call: the edge bounds `userId` to 1–128 characters for
     // the WHOLE batch, so an empty id from an account not yet loaded would ride
     // every later event and lose each upload with a 400.
-    if (id.isEmpty() || id.length > Wire.maxUserIdLength) {
+    if (refusesUserId(id)) {
       report(
         TogoErrorCode.USER_ID_INVALID,
         "identify() was given a userId of ${id.length} characters; it must be 1 to " +
@@ -233,8 +242,11 @@ internal class Engine(
       record = record.copy(userId = id)
       save()
     }
-    return submit(Wire.identifyEvent, emptyMap(), null, null)
+    return submit(Wire.identifyEvent, emptyMap(), null, null, eventId = eventId)
   }
+
+  /** Whether [identify] changes nothing for this id. Reads no state. */
+  fun refusesUserId(id: String): Boolean = id.isEmpty() || id.length > Wire.maxUserIdLength
 
   /** One `$set_person_properties` carrier through the consent gate; an empty update sends nothing. */
   fun setPersonProperties(
@@ -245,6 +257,7 @@ internal class Engine(
     unset: List<String>? = null,
     removeEmail: Boolean = false,
     removeName: Boolean = false,
+    eventId: String = randomId(),
   ): String? {
     if (disabled) return null
     val label = Wire.personPropertiesCarrierEvent
@@ -268,7 +281,7 @@ internal class Engine(
     val ops = reservedKeys.personOps(update) { code, message, property ->
       report(code, message, emptyList(), null, property)
     } ?: return null
-    return submit(label, emptyMap(), ops, null, drops)
+    return submit(label, emptyMap(), ops, null, drops, eventId)
   }
 
   /**
@@ -607,6 +620,7 @@ internal class Engine(
     sentPerson: PersonPropertyOps?,
     timezone: String?,
     drops: List<Pair<String, String>> = emptyList(),
+    eventId: String = randomId(),
   ): String? {
     if (disabled) return null
     // Before the event takes its userId: after a relaunch the signed-in user
@@ -624,7 +638,7 @@ internal class Engine(
     val properties = cap(sent) ?: emptyMap()
     val personProperties = sentPerson?.let { it.copy(set = cap(it.set), setOnce = cap(it.setOnce)) }
     val heldEvent = HeldEvent(
-      eventName, properties, clock.wallMs(), randomId(), userId, personProperties, timezone, app, device,
+      eventName, properties, clock.wallMs(), eventId, userId, personProperties, timezone, app, device,
       inheritsStoredUser = !loaded && userId == null && identityCalls == 0,
     )
     // Denied is a choice: nothing is sent, so nothing is reported.
@@ -815,6 +829,7 @@ internal class Engine(
           record = stored.copy(userId = null, anonymousId = null, session = null)
         } else if (userId == null) {
           userId = stored.userId
+          signedInUser.restore(stored.userId)
         }
         logoutBeforeLoad = false
         identifiedBeforeLoad = false

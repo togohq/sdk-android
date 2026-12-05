@@ -1,9 +1,18 @@
 plugins { id("org.jetbrains.kotlin.jvm") }
 
+// The library compiles these sources too, held to the Kotlin the root build file
+// names; the same settings here make a newer language feature or API fail in
+// this module's own build as well.
+val sdkKotlinLanguage = rootProject.extra["sdkKotlinLanguage"] as String
 kotlin {
   jvmToolchain(17)
   explicitApi()
-  compilerOptions { allWarningsAsErrors.set(true) }
+  coreLibrariesVersion = rootProject.extra["sdkKotlinStdlib"] as String
+  compilerOptions {
+    allWarningsAsErrors.set(true)
+    languageVersion.set(org.jetbrains.kotlin.gradle.dsl.KotlinVersion.fromVersion(sdkKotlinLanguage))
+    apiVersion.set(org.jetbrains.kotlin.gradle.dsl.KotlinVersion.fromVersion(sdkKotlinLanguage))
+  }
 }
 
 dependencies { testImplementation("junit:junit:4.13.2") }

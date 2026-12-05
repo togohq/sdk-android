@@ -5,6 +5,43 @@ Every notable change to the Togo AI Android SDK, `ai.togohq:sdk-android`. The fo
 [Semantic Versioning](https://semver.org/): each version is published to
 `https://maven.togohq.ai` and tagged in this repository.
 
+## [1.4.0] - 2026-12-05
+
+Version 1.4.0 introduces event ID returns and Kotlin 2.1 compatibility.
+
+### Added
+
+- **`track()`, `identify()`, and `setPersonProperties()`** now return the event's ID, allowing
+  precise event tracking.
+
+### Changed
+
+- The documentation now specifies that an app written in Kotlin requires version 2.1 or later.
+- The reference page documents the event ID return for `track()`, `identify()`, and
+  `setPersonProperties()`.
+
+### Fixed
+
+- **`identify()`** no longer waits on the SDK's thread or throws an `InterruptedException`.
+- An app using Kotlin 2.1 can now compile against the SDK, resolving previous compatibility issues.
+
+### Migration
+
+Update Kotlin code to handle event ID return from `track()`, `identify()`, and
+`setPersonProperties()`.
+
+Before:
+
+```kotlin
+val result = Togo.identify(id)
+```
+
+After:
+
+```kotlin
+val result = Togo.identify(id) { /* handle event ID */ }
+```
+
 ## [1.3.0] - 2026-12-02
 
 Version 1.3.0 follows an endpoint's same-host 307 or 308 redirect, so a custom endpoint behind an

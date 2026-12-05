@@ -45,9 +45,20 @@ android {
   }
 }
 
+// Built by a newer Kotlin than many apps use, but read by theirs: the language,
+// the API and the standard library the POM asks for are held to an older Kotlin
+// (the root build file says which and why), so an app's compiler can read every
+// class here and Gradle raises no app's standard library past what it needs.
+val sdkKotlinLanguage = rootProject.extra["sdkKotlinLanguage"] as String
+val sdkKotlinStdlib = rootProject.extra["sdkKotlinStdlib"] as String
 kotlin {
   explicitApi()
-  compilerOptions { allWarningsAsErrors.set(true) }
+  coreLibrariesVersion = sdkKotlinStdlib
+  compilerOptions {
+    allWarningsAsErrors.set(true)
+    languageVersion.set(org.jetbrains.kotlin.gradle.dsl.KotlinVersion.fromVersion(sdkKotlinLanguage))
+    apiVersion.set(org.jetbrains.kotlin.gradle.dsl.KotlinVersion.fromVersion(sdkKotlinLanguage))
+  }
 }
 
 dependencies {
@@ -157,7 +168,62 @@ val aarMetadataCheck = tasks.register("aarMetadataCheck") {
   }
 }
 
-tasks.named("check") { dependsOn(runtimeDependencyCheck, manifestPermissionCheck, aarMetadataCheck) }
+// An app on the oldest Kotlin the SDK supports, compiling against it. The
+// library is built by a newer Kotlin than many apps use, and a Kotlin compiler
+// refuses a class whose metadata is newer than it can read — so the release
+// classes are compiled against with that old compiler, against the standard
+// library a Gradle app would resolve: the newer of its own and the one the
+// SDK's POM asks for.
+val oldestConsumerKotlin = rootProject.extra["oldestConsumerKotlin"] as String
+val testOldestKotlinCompiler = configurations.create("testOldestKotlinCompiler") {
+  isCanBeConsumed = false
+  description = "The Kotlin compiler of the oldest Kotlin an app may use with the SDK."
+}
+val testOldestKotlinClasspath = configurations.create("testOldestKotlinClasspath") {
+  isCanBeConsumed = false
+  isTransitive = false
+  description = "The Kotlin standard library an app on the oldest supported Kotlin resolves with the SDK."
+}
+dependencies {
+  testOldestKotlinCompiler("org.jetbrains.kotlin:kotlin-compiler-embeddable:$oldestConsumerKotlin")
+  testOldestKotlinClasspath("org.jetbrains.kotlin:kotlin-stdlib:$oldestConsumerKotlin")
+  testOldestKotlinClasspath("org.jetbrains.kotlin:kotlin-stdlib:${kotlin.coreLibrariesVersion}")
+}
+
+val releaseClasses = layout.buildDirectory.dir("oldest-kotlin/library")
+val extractReleaseClasses = tasks.register<Sync>("extractReleaseClasses") {
+  dependsOn("assembleRelease")
+  from(zipTree(layout.buildDirectory.file("outputs/aar/togo-release.aar"))) { include("classes.jar") }
+  into(releaseClasses)
+}
+
+val oldestKotlinCheck = tasks.register<JavaExec>("oldestKotlinCheck") {
+  group = "verification"
+  description = "Compiles an app's use of the SDK with Kotlin $oldestConsumerKotlin against the release classes."
+  dependsOn(extractReleaseClasses)
+  val source = file("oldest-kotlin/Consumer.kt")
+  val output = layout.buildDirectory.dir("oldest-kotlin/classes")
+  val bootClasspath = androidComponents.sdkComponents.bootClasspath
+  inputs.file(source)
+  inputs.files(testOldestKotlinClasspath, releaseClasses)
+  outputs.dir(output)
+  classpath = testOldestKotlinCompiler
+  mainClass.set("org.jetbrains.kotlin.cli.jvm.K2JVMCompiler")
+  doFirst {
+    val compileClasspath = listOf(releaseClasses.get().file("classes.jar").asFile) +
+      testOldestKotlinClasspath.files + bootClasspath.get().map { it.asFile }
+    // `-no-jdk`: an Android app compiles against android.jar, never the JDK's class
+    // library, and this one's JDK is whichever Gradle happens to run on.
+    args(
+      "-no-stdlib", "-no-reflect", "-no-jdk", "-Werror", "-jvm-target", "17",
+      "-classpath", compileClasspath.joinToString(File.pathSeparator),
+      "-d", output.get().asFile.absolutePath,
+      source.absolutePath,
+    )
+  }
+}
+
+tasks.named("check") { dependsOn(runtimeDependencyCheck, manifestPermissionCheck, aarMetadataCheck, oldestKotlinCheck) }
 
 // The published coordinates: ai.togohq:sdk-android at the version every event
 // carries as sdk.version, read from the one place it is written, so the two can
@@ -226,6 +292,7 @@ val publicationCheck = tasks.register("publicationCheck") {
   dependsOn("publishReleasePublicationToBundleRepository")
   val dir = bundleDir
   val version = sdkVersion
+  val stdlib = sdkKotlinStdlib
   doLast {
     val home = dir.get().asFile.resolve("ai/togohq/sdk-android/$version")
     if (!home.isDirectory) throw GradleException("the bundle has no ai/togohq/sdk-android/$version")
@@ -276,6 +343,29 @@ val publicationCheck = tasks.register("publicationCheck") {
     val dependencies = text("dependencies/dependency/artifactId").split(",").filter { it.isNotEmpty() }
     if (dependencies != listOf("kotlin-stdlib")) {
       throw GradleException("the POM must depend on the Kotlin standard library alone; it lists $dependencies")
+    }
+    // The kotlin-stdlib version an app's build weighs against its own standard library,
+    // taking the newer: Gradle reads it from the module file, Maven and older tools
+    // from the POM, so both are held to it.
+    val stdlibVersion = text("dependencies/dependency/version")
+    if (stdlibVersion != stdlib) {
+      throw GradleException(
+        "the POM asks for kotlin-stdlib $stdlibVersion, not $stdlib; it would raise an app's standard library past what its Kotlin compiler can read",
+      )
+    }
+    @Suppress("UNCHECKED_CAST")
+    val module = groovy.json.JsonSlurper().parse(home.resolve("$base.module")) as Map<String, Any?>
+    val requested = (module["variants"] as List<Map<String, Any?>>).flatMap { variant ->
+      (variant["dependencies"] as List<Map<String, Any?>>? ?: emptyList())
+        .filter { it["group"] == "org.jetbrains.kotlin" && it["module"] == "kotlin-stdlib" }
+        .map { (it["version"] as Map<String, Any?>?)?.get("requires") }
+    }
+    // Guard the guard: a module file whose shape moved would otherwise check nothing.
+    if (requested.isEmpty()) throw GradleException("the module file lists no kotlin-stdlib dependency")
+    if (requested.any { it != stdlib }) {
+      throw GradleException(
+        "the module file asks for kotlin-stdlib ${requested.distinct()}, not $stdlib; it would raise an app's standard library past what its Kotlin compiler can read",
+      )
     }
   }
 }

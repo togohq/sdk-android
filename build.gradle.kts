@@ -19,3 +19,13 @@ val declaredPermissions: (File) -> Set<String> = { manifest ->
   }.toSet()
 }
 extra["declaredPermissions"] = declaredPermissions
+
+// The Kotlin the SDK's classes and POM are held to, and the oldest Kotlin an app
+// that compiles against it may use. A Kotlin compiler reads metadata up to one
+// version newer than its own, so classes held to 2.2 — the oldest language
+// version the SDK's compiler does not deprecate — are read by an app on 2.1.
+// The standard library is the lowest 2.2 patch, so the SDK raises the library of
+// no app already on 2.2 or newer. `:togo:oldestKotlinCheck` holds both.
+extra["sdkKotlinLanguage"] = "2.2"
+extra["sdkKotlinStdlib"] = "2.2.0"
+extra["oldestConsumerKotlin"] = "2.1.21"

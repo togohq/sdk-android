@@ -19,6 +19,7 @@ import ai.togohq.core.TogoExecutor
 import ai.togohq.core.Transport
 import ai.togohq.core.Wire
 import ai.togohq.core.WriteKeys
+import ai.togohq.core.randomId
 import ai.togohq.core.toProps
 import android.app.Application
 import android.content.Context
@@ -75,43 +76,89 @@ public object Togo {
     setup(context, config, Processes.currentName()) { executor -> Environment.device(context, executor) }
   }
 
-  /** Send an event. The name is stored as given and becomes queryable by its registry key. */
+  /**
+   * Send an event. The name is stored as given and becomes queryable by its registry key.
+   *
+   * Returns the event's id, for `verify_tracking`, or `null` before [setup] and
+   * for a refused name. The id comes back at once, before the event is queued,
+   * so with consent denied or a rejected key it names an event that is never sent.
+   */
   @JvmStatic
   @JvmOverloads
-  public fun track(eventName: String?, properties: Map<String, Any?>? = null) {
+  public fun track(eventName: String?, properties: Map<String, Any?>? = null): String? {
     val copy = properties?.let { HashMap(it) }
     // A null name is refused as an empty one: event_name_empty, through onError.
-    client { it.track(eventName ?: "", copy) }
+    val name = eventName ?: ""
+    // Minted here: waiting for the SDK's thread would put its disk writes on the caller's.
+    val eventId = randomId()
+    val engine = client { it.track(name, copy, eventId) }
+    return if (engine == null || engine.refusesName(name)) null else eventId
   }
 
-  /** The signed-in user: your account id — preferably not an email address, which changes and rides on every event. A different id first does what [reset] does. */
+  /** The signed-in user: your account id — preferably not an email address, which changes and rides on every event. A different id first does what [reset] does. Returns the id of the `$identify` event as [track] does, or `null` for the same id again. */
   @JvmStatic
-  public fun identify(userId: String?) {
+  public fun identify(userId: String?): String? {
     // A null id is refused as an empty one: user_id_invalid, and nothing changes.
-    client { it.identify(userId ?: "") }
+    val id = userId ?: ""
+    val eventId = randomId()
+    val engine = client { it.identify(id, eventId) }
+    return if (engine == null || engine.refusesUserId(id) || !engine.signedInUser.identify(id)) null else eventId
   }
 
-  /** Update the person's profile: `email` and `name` are Togo's typed fields; `set` takes your own keys. */
+  /** Update the person's profile: `email` and `name` are Togo's typed fields; `set` takes your own keys. Returns the update's event id as [track] does, or `null` for an empty update. When every property is refused (`onError` says why), the id names an event never sent. */
   @JvmStatic
   @JvmOverloads
-  public fun setPersonProperties(set: Map<String, Any?>? = null, email: String? = null, name: String? = null) {
+  public fun setPersonProperties(set: Map<String, Any?>? = null, email: String? = null, name: String? = null): String? {
     val copy = set?.let { HashMap(it) }
-    client { it.setPersonProperties(email = email, name = name, set = copy) }
+    val eventId = randomId()
+    val engine = client { it.setPersonProperties(email = email, name = name, set = copy, eventId = eventId) }
+    return if (engine == null || (set.isNullOrEmpty() && email == null && name == null)) null else eventId
   }
 
   /** The whole profile update, with `setOnce`, `unset` and removals. */
   @JvmStatic
-  public fun setPersonProperties(update: TogoPersonProperties?) {
+  public fun setPersonProperties(update: TogoPersonProperties?): String? {
     if (update == null) {
       log.log("Togo.setPersonProperties() was given null and sent nothing.")
-      return
+      return null
     }
-    client {
+    val eventId = randomId()
+    val engine = client {
       it.setPersonProperties(
         email = update.email, name = update.name, set = update.set, setOnce = update.setOnce,
-        unset = update.unset, removeEmail = update.removeEmail, removeName = update.removeName,
+        unset = update.unset, removeEmail = update.removeEmail, removeName = update.removeName, eventId = eventId,
       )
     }
+    return if (engine == null || update.isEmpty) null else eventId
+  }
+
+  // The same calls as they were before they returned an id. A library compiled
+  // against an older version calls these, and would crash if they were gone.
+
+  @Deprecated("Binary compatibility", level = DeprecationLevel.HIDDEN)
+  @JvmStatic
+  @JvmOverloads
+  public fun track(eventName: String?, properties: Map<String, Any?>? = null) {
+    track(eventName, properties)
+  }
+
+  @Deprecated("Binary compatibility", level = DeprecationLevel.HIDDEN)
+  @JvmStatic
+  public fun identify(userId: String?) {
+    identify(userId)
+  }
+
+  @Deprecated("Binary compatibility", level = DeprecationLevel.HIDDEN)
+  @JvmStatic
+  @JvmOverloads
+  public fun setPersonProperties(set: Map<String, Any?>? = null, email: String? = null, name: String? = null) {
+    setPersonProperties(set, email, name)
+  }
+
+  @Deprecated("Binary compatibility", level = DeprecationLevel.HIDDEN)
+  @JvmStatic
+  public fun setPersonProperties(update: TogoPersonProperties?) {
+    setPersonProperties(update)
   }
 
   /**
@@ -158,7 +205,7 @@ public object Togo {
   /** Call at logout. A new anonymous visitor and a new session on this device; the device id stays. */
   @JvmStatic
   public fun reset() {
-    client { it.reset() }
+    client { it.reset() }?.signedInUser?.clear()
   }
 
   /** Idempotent, callable at any time. GRANTED after PENDING sends what was held; DENIED deletes what is stored. */
@@ -168,7 +215,9 @@ public object Togo {
       log.log("Togo.setConsent() was given null and changed nothing.")
       return
     }
-    client { it.setConsent(consent) }
+    val engine = client { it.setConsent(consent) }
+    // Withdrawal forgets the signed-in user.
+    if (consent == TogoConsent.DENIED) engine?.signedInUser?.clear()
   }
 
   @JvmStatic
@@ -371,7 +420,7 @@ public object Togo {
   }
 
   /** Run `work` on the SDK's thread, in call order. Before `setup()` the call is dropped with one log line. */
-  private fun client(work: (Engine) -> Unit) {
+  private fun client(work: (Engine) -> Unit): Engine? {
     var warn = false
     val (engine, executor) = synchronized(lock) {
       if (engine == null && !inert && !warnedNotSetUp) {
@@ -381,8 +430,9 @@ public object Togo {
       engine to executor
     }
     if (warn) log.log("a call was made before Togo.setup() and was dropped. Call setup() first.")
-    if (engine == null || executor == null) return
+    if (engine == null || executor == null) return null
     executor.execute { work(engine) }
+    return engine
   }
 
   /**

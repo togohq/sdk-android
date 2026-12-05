@@ -90,6 +90,57 @@ class TogoTest {
     assertEquals("user_1", network.events[2].string("userId"))
   }
 
+  /**
+   * The id a call returns is the one its event is sent under, so a test run can
+   * check exactly what it sent; a call that sends nothing returns none.
+   */
+  @Test fun everyCallThatSendsAnEventReturnsTheIdItIsSentUnder() {
+    assertEquals(null, Togo.track("before_setup"))
+    assertEquals(null, Togo.identify("user_1"))
+    setup(liveKey().build())
+    val returned = listOf(
+      Togo.track("level_complete"),
+      Togo.identify("user_1"),
+      Togo.setPersonProperties(set = mapOf("plan" to "pro")),
+      Togo.setPersonProperties(TogoPersonProperties.Builder().removeName().build()),
+    )
+    assertEquals(null, Togo.track(""))
+    assertEquals(null, Togo.track("\$reserved"))
+    assertEquals("the same user again sends nothing", null, Togo.identify("user_1"))
+    assertEquals(null, Togo.setPersonProperties())
+    assertEquals(null, Togo.setPersonProperties(TogoPersonProperties.Builder().build()))
+    flushAndWait()
+    assertEquals(returned, network.events.filter { it.string("eventName") != "\$session_started" }.map { it.string("eventId") })
+  }
+
+  /** Every relaunch identifies the stored user again, which sends nothing. */
+  @Test fun identifyingTheStoredUserAfterARelaunchReturnsNoId() {
+    val identity = MemoryIdentityStore()
+    for (launch in 1..2) {
+      Togo.resetForTest()
+      network = RecordingTransport()
+      Togo.setup(context, liveKey().build(), Togo.Environment(identity, MemoryQueueStore(), network, observe = {}))
+      assertEquals("launch $launch", launch == 2, Togo.identify("user_1") == null)
+      flushAndWait()
+      assertEquals("launch $launch", launch == 1, network.events.any { it.string("eventName") == "\$identify" })
+      Togo.reset()
+      assertTrue("signed in again after a logout", Togo.identify("user_1") != null)
+      flushAndWait()
+    }
+  }
+
+  /** A library compiled against 1.3.0 or earlier calls the methods that returned nothing. */
+  @Test fun theMethodsThatReturnedNothingAreStillThere() {
+    val void = Togo::class.java.methods.filter { it.returnType == Void.TYPE }
+      .map { m -> m.name + m.parameterTypes.joinToString(",", "(", ")") { it.simpleName } }
+    for (old in listOf(
+      "track(String)", "track(String,Map)", "track\$default(String,Map,int,Object)", "identify(String)",
+      "setPersonProperties()", "setPersonProperties(Map)", "setPersonProperties(Map,String)",
+      "setPersonProperties(Map,String,String)", "setPersonProperties(TogoPersonProperties)",
+      "setPersonProperties\$default(Map,String,String,int,Object)",
+    )) assertTrue("$old in $void", old in void)
+  }
+
   /** A wrapper (the Solar2D plugin) names itself on every event, `$` events included. */
   @Test fun aWrapperNamesItselfOnEveryEvent() {
     val builder = liveKey()

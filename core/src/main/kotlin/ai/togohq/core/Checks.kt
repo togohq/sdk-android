@@ -66,7 +66,16 @@ internal object Names {
 
   /** How much of a refused name a message shows: enough to find it in code. */
   const val SHOWN_LENGTH: Int = 64
-  const val EMAIL_PATTERN: String = """[^\s@<>()\[\]",;:]+@[^\s@<>()\[\]",;:]+\.[a-z]{2,}"""
+
+  /**
+   * `local@domain.tld`, unless what follows the `@` is one label and a file extension: `button@2x.png` is a file.
+   * Held to `fixtures/email-cases.json` in the shared scenarios, as every SDK's own version is.
+   */
+  const val EMAIL_PATTERN: String =
+    """[^\s@<>()\[\]",;:]+@""" +
+      """(?![^\s@<>()\[\]",;:.]+\.(?:png|jpg|jpeg|gif|webp|svg|mp3|mp4|wav|ogg|ttf|otf|json|xml|txt|html|css|js|lua|pdf)""" +
+      """(?![a-z0-9-]|\.[a-z0-9]))""" +
+      """[^\s@<>()\[\]",;:]+\.[a-z]{2,}"""
   private val email = Regex(EMAIL_PATTERN, RegexOption.IGNORE_CASE)
 
   fun isControl(c: Char): Boolean = c.code <= 0x1F || c.code in 0x7F..0x9F
