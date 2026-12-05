@@ -113,6 +113,91 @@ class TogoTest {
     assertEquals(returned, network.events.filter { it.string("eventName") != "\$session_started" }.map { it.string("eventId") })
   }
 
+  /** Under `denied` nothing is sent, so no call returns an id — the web and server SDKs' rule. */
+  @Test fun noCallReturnsAnIdWhileConsentIsDenied() {
+    setup(liveKey().consent(TogoConsent.DENIED).build())
+    assertNull(Togo.track("level_complete"))
+    assertNull(Togo.identify("user_1"))
+    assertNull(Togo.setPersonProperties(set = mapOf("plan" to "pro")))
+    assertNull(Togo.setPersonProperties(TogoPersonProperties.Builder().name("Ada").build()))
+    flushAndWait()
+    assertEquals(emptyList<JsonValue.Obj>(), network.events)
+  }
+
+  /** A `pending` event is held under the id it returned, and sent under it once granted. */
+  @Test fun aPendingCallReturnsTheIdItIsSentUnderOnceGranted() {
+    setup(liveKey().consent(TogoConsent.PENDING).build())
+    val id = Togo.track("level_complete")
+    assertNotNull(id)
+    Togo.setConsent(TogoConsent.GRANTED)
+    flushAndWait()
+    assertEquals(listOf(id), network.events.filter { it.string("eventName") == "level_complete" }.map { it.string("eventId") })
+  }
+
+  /** A change of consent decides the very next call on the same thread, with no wait. */
+  @Test fun theCallAfterSetConsentAnswersForTheNewConsent() {
+    setup(liveKey().build())
+    Togo.setConsent(TogoConsent.DENIED)
+    assertNull(Togo.track("while_denied"))
+    assertNull("the signed-in user is noted, and nothing sent", Togo.identify("user_1"))
+    Togo.setConsent(TogoConsent.GRANTED)
+    val id = Togo.track("after_grant")
+    assertNotNull(id)
+    flushAndWait()
+    val names = network.events.map { it.string("eventName") }
+    assertTrue(names.toString(), "while_denied" !in names && "after_grant" in names)
+    assertEquals(listOf(id), network.events.filter { it.string("eventName") == "after_grant" }.map { it.string("eventId") })
+  }
+
+  /**
+   * A grant on another thread that lands between a call reading consent and
+   * enqueueing its work: under one lock it waits for the enqueue, so the event
+   * is dropped as its `null` said. Without the lock the grant is queued first
+   * and the event is sent under an id its call never returned.
+   */
+  @Test fun aGrantOnAnotherThreadCannotLandBetweenTheReadAndTheEnqueue() {
+    setup(liveKey().consent(TogoConsent.DENIED).build())
+    val granted = CountDownLatch(1)
+    Togo.betweenReadAndEnqueue = {
+      Togo.betweenReadAndEnqueue = null
+      Thread { Togo.setConsent(TogoConsent.GRANTED); granted.countDown() }.start()
+      // An unblocked grant finishes here at once; a blocked one waits for this call, so this times out.
+      granted.await(1, TimeUnit.SECONDS)
+    }
+    val id = Togo.track("raced")
+    assertTrue("the grant finished", granted.await(10, TimeUnit.SECONDS))
+    // A getter waits for every call queued before it, so the flush starts on a drained queue.
+    assertEquals(TogoConsent.GRANTED, Togo.getConsent())
+    flushAndWait()
+    assertNull("tracked while denied", id)
+    assertEquals("sent under an id no call returned", emptyList<String>(), network.events.filter { it.string("eventName") == "raced" }.map { it.string("eventId") })
+  }
+
+  /**
+   * A withdrawal on another thread that lands while `identify()` is noting the
+   * signed-in user: under one lock it waits, then forgets the user as the
+   * engine does. Landing between the enqueue and the note, it would be undone —
+   * the SDK would keep a user the engine forgot, and the next identify of that
+   * user after a grant would return no id and send nothing.
+   */
+  @Test fun aWithdrawalOnAnotherThreadCannotLandBetweenIdentifyAndItsSignedInUser() {
+    setup(liveKey().build())
+    val withdrawn = CountDownLatch(1)
+    Togo.betweenEnqueueAndBeside = {
+      Togo.betweenEnqueueAndBeside = null
+      Thread { Togo.setConsent(TogoConsent.DENIED); withdrawn.countDown() }.start()
+      // An unblocked withdrawal finishes here at once; a blocked one waits for this call, so this times out.
+      withdrawn.await(1, TimeUnit.SECONDS)
+    }
+    Togo.identify("user_1")
+    assertTrue("the withdrawal finished", withdrawn.await(10, TimeUnit.SECONDS))
+    Togo.setConsent(TogoConsent.GRANTED)
+    val id = Togo.identify("user_1")
+    assertNotNull("signed in again after the withdrawal forgot the user", id)
+    flushAndWait()
+    assertEquals(listOf(id), network.events.filter { it.string("eventName") == "\$identify" }.map { it.string("eventId") })
+  }
+
   /** Every relaunch identifies the stored user again, which sends nothing. */
   @Test fun identifyingTheStoredUserAfterARelaunchReturnsNoId() {
     val identity = MemoryIdentityStore()

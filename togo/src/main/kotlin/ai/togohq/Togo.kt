@@ -54,6 +54,22 @@ public object Togo {
   private var warnedNotSetUp = false
   /** `setup()` ran in a process that is not the app's main one: every call is a no-op, silently. */
   private var inert = false
+  /**
+   * The consent the SDK's thread will hold when it runs the call enqueued
+   * next: set by `setup()` and `setConsent()`, and read by every call that
+   * sends an event, so a call under `denied` returns no id without waiting
+   * for that thread. Read or written only together with the enqueue, under
+   * [consentLock]: otherwise a `setConsent()` on another thread could land
+   * between the read and the enqueue, and the event would be sent under an
+   * id that was never returned. Device consent is never stored, so these two
+   * calls are its only sources.
+   */
+  private var callerConsent = TogoConsent.NOT_REQUIRED
+  private val consentLock = Any()
+  /** A test's way into the moment between reading [callerConsent] and the enqueue, which the lock must cover. */
+  internal var betweenReadAndEnqueue: (() -> Unit)? = null
+  /** A test's way into the moment between the enqueue and the caller-side change beside it, which the lock must cover too. */
+  internal var betweenEnqueueAndBeside: (() -> Unit)? = null
   internal var log: Logger = Logger { message -> Log.i("togo", "[togo] $message") }
 
   /**
@@ -81,7 +97,8 @@ public object Togo {
    *
    * Returns the event's id, for `verify_tracking`, or `null` before [setup] and
    * for a refused name. The id comes back at once, before the event is queued,
-   * so with consent denied or a rejected key it names an event that is never sent.
+   * so with a rejected key it names an event that is never sent. While consent
+   * is denied it returns `null`: nothing is sent.
    */
   @JvmStatic
   @JvmOverloads
@@ -91,28 +108,35 @@ public object Togo {
     val name = eventName ?: ""
     // Minted here: waiting for the SDK's thread would put its disk writes on the caller's.
     val eventId = randomId()
-    val engine = client { it.track(name, copy, eventId) }
-    return if (engine == null || engine.refusesName(name)) null else eventId
+    val (engine, consent) = sending { it.track(name, copy, eventId) }
+    return if (engine == null || engine.refusesName(name) || consent == TogoConsent.DENIED) null else eventId
   }
 
-  /** The signed-in user: your account id — preferably not an email address, which changes and rides on every event. A different id first does what [reset] does. Returns the id of the `$identify` event as [track] does, or `null` for the same id again. */
+  /** The signed-in user: your account id — preferably not an email address, which changes and rides on every event. A different id first does what [reset] does. Returns the id of the `$identify` event as [track] does, or `null` for the same id again or while consent is denied. */
   @JvmStatic
   public fun identify(userId: String?): String? {
     // A null id is refused as an empty one: user_id_invalid, and nothing changes.
     val id = userId ?: ""
     val eventId = randomId()
-    val engine = client { it.identify(id, eventId) }
-    return if (engine == null || engine.refusesUserId(id) || !engine.signedInUser.identify(id)) null else eventId
+    var sends = false
+    // The signed-in user is noted in the step that enqueues, so a withdrawal on
+    // another thread clears it after this call or before it, never between; and
+    // under `denied` as well, as the engine notes it.
+    val (engine, consent) = enqueue(null, { it.identify(id, eventId) }) { engine ->
+      sends = !engine.refusesUserId(id) && engine.signedInUser.identify(id)
+    }
+    return if (engine == null || !sends || consent == TogoConsent.DENIED) null else eventId
   }
 
-  /** Update the person's profile: `email` and `name` are Togo's typed fields; `set` takes your own keys. Returns the update's event id as [track] does, or `null` for an empty update. When every property is refused (`onError` says why), the id names an event never sent. */
+  /** Update the person's profile: `email` and `name` are Togo's typed fields; `set` takes your own keys. Returns the update's event id as [track] does, or `null` for an empty update or while consent is denied. When every property is refused (`onError` says why), the id names an event never sent. */
   @JvmStatic
   @JvmOverloads
   public fun setPersonProperties(set: Map<String, Any?>? = null, email: String? = null, name: String? = null): String? {
     val copy = set?.let { HashMap(it) }
     val eventId = randomId()
-    val engine = client { it.setPersonProperties(email = email, name = name, set = copy, eventId = eventId) }
-    return if (engine == null || (set.isNullOrEmpty() && email == null && name == null)) null else eventId
+    val (engine, consent) = sending { it.setPersonProperties(email = email, name = name, set = copy, eventId = eventId) }
+    val empty = set.isNullOrEmpty() && email == null && name == null
+    return if (engine == null || empty || consent == TogoConsent.DENIED) null else eventId
   }
 
   /** The whole profile update, with `setOnce`, `unset` and removals. */
@@ -123,13 +147,13 @@ public object Togo {
       return null
     }
     val eventId = randomId()
-    val engine = client {
+    val (engine, consent) = sending {
       it.setPersonProperties(
         email = update.email, name = update.name, set = update.set, setOnce = update.setOnce,
         unset = update.unset, removeEmail = update.removeEmail, removeName = update.removeName, eventId = eventId,
       )
     }
-    return if (engine == null || update.isEmpty) null else eventId
+    return if (engine == null || update.isEmpty || consent == TogoConsent.DENIED) null else eventId
   }
 
   // The same calls as they were before they returned an id. A library compiled
@@ -205,7 +229,7 @@ public object Togo {
   /** Call at logout. A new anonymous visitor and a new session on this device; the device id stays. */
   @JvmStatic
   public fun reset() {
-    client { it.reset() }?.signedInUser?.clear()
+    enqueue(null, { it.reset() }) { it.signedInUser.clear() }
   }
 
   /** Idempotent, callable at any time. GRANTED after PENDING sends what was held; DENIED deletes what is stored. */
@@ -215,9 +239,10 @@ public object Togo {
       log.log("Togo.setConsent() was given null and changed nothing.")
       return
     }
-    val engine = client { it.setConsent(consent) }
-    // Withdrawal forgets the signed-in user.
-    if (consent == TogoConsent.DENIED) engine?.signedInUser?.clear()
+    // Withdrawal forgets the signed-in user, in the step that enqueues it.
+    enqueue(consent, { it.setConsent(consent) }) { engine ->
+      if (consent == TogoConsent.DENIED) engine.signedInUser.clear()
+    }
   }
 
   @JvmStatic
@@ -391,6 +416,7 @@ public object Togo {
         if (lifecycle == null) engine.preloadExperiments(config.experiments)
       }
     }
+    synchronized(consentLock) { callerConsent = config.consent }
     engine = created
     this.executor = executor
     this.callbacks = callbacks
@@ -420,7 +446,22 @@ public object Togo {
   }
 
   /** Run `work` on the SDK's thread, in call order. Before `setup()` the call is dropped with one log line. */
-  private fun client(work: (Engine) -> Unit): Engine? {
+  private fun client(work: (Engine) -> Unit): Engine? = enqueue(null, work).first
+
+  /** [client] for a call that sends an event: also the consent the SDK's thread will hold when it runs `work`. */
+  private fun sending(work: (Engine) -> Unit): Pair<Engine?, TogoConsent> = enqueue(null, work)
+
+  /**
+   * Enqueue `work` and return the consent the SDK's thread will hold when it
+   * runs it, in one locked step: `next` — `setConsent()`'s — becomes that
+   * consent, and `beside` runs in the same step, for the caller-side state
+   * that must change in call order with the queue (the signed-in user).
+   */
+  private fun enqueue(
+    next: TogoConsent?,
+    work: (Engine) -> Unit,
+    beside: ((Engine) -> Unit)? = null,
+  ): Pair<Engine?, TogoConsent> {
     var warn = false
     val (engine, executor) = synchronized(lock) {
       if (engine == null && !inert && !warnedNotSetUp) {
@@ -430,9 +471,18 @@ public object Togo {
       engine to executor
     }
     if (warn) log.log("a call was made before Togo.setup() and was dropped. Call setup() first.")
-    if (engine == null || executor == null) return null
-    executor.execute { work(engine) }
-    return engine
+    if (engine == null || executor == null) return null to TogoConsent.NOT_REQUIRED
+    // Never waits: the executor only queues `work`, so no call blocks here on I/O.
+    val consent = synchronized(consentLock) {
+      if (next != null) callerConsent = next
+      val seen = callerConsent
+      betweenReadAndEnqueue?.invoke()
+      executor.execute { work(engine) }
+      if (beside != null) betweenEnqueueAndBeside?.invoke()
+      beside?.invoke(engine)
+      seen
+    }
+    return engine to consent
   }
 
   /**
@@ -456,5 +506,8 @@ public object Togo {
       warnedNotSetUp = false
       inert = false
     }
+    synchronized(consentLock) { callerConsent = TogoConsent.NOT_REQUIRED }
+    betweenReadAndEnqueue = null
+    betweenEnqueueAndBeside = null
   }
 }

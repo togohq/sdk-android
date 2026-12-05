@@ -5,6 +5,15 @@ Every notable change to the Togo AI Android SDK, `ai.togohq:sdk-android`. The fo
 [Semantic Versioning](https://semver.org/): each version is published to
 `https://maven.togohq.ai` and tagged in this repository.
 
+## [1.4.1] - 2026-12-05
+
+Version 1.4.1 ensures no event ID is returned when consent is denied, aligning with other SDKs.
+
+### Fixed
+
+- **`track()`, `identify()`, and `setPersonProperties()`** now return no event ID when consent is
+  denied, preventing misleading IDs for events that are not sent.
+
 ## [1.4.0] - 2026-12-05
 
 Version 1.4.0 introduces event ID returns and Kotlin 2.1 compatibility.
