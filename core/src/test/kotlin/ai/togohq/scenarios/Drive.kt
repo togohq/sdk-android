@@ -332,8 +332,10 @@ internal class HeldNetwork : Transport {
 
   override fun post(url: URL, writeKey: String, body: ByteArray, completion: (TransportResponse) -> Unit) {
     if (url.path.endsWith("v1/assignments")) {
-      val names = ((JsonValue.parse(body) as? JsonValue.Obj)?.get("experiments") as? JsonValue.Arr)?.values
-        ?.mapNotNull { (it as? JsonValue.Str)?.value }.orEmpty()
+      // No names is the complete set, as the service answers it.
+      val asked = ((JsonValue.parse(body) as? JsonValue.Obj)?.get("experiments") as? JsonValue.Arr)?.values
+        ?.mapNotNull { (it as? JsonValue.Str)?.value }
+      val names = asked ?: assignments.keys.toList()
       val notFound = JsonValue.Obj(
         mapOf("status" to JsonValue.Str("not_found"), "variant" to JsonValue.Null, "participating" to JsonValue.Bool(false)),
       )
@@ -341,7 +343,7 @@ internal class HeldNetwork : Transport {
         mapOf(
           "maxAgeSeconds" to JsonValue.Int(3600),
           "assignments" to JsonValue.Obj(names.associateWith { assignments[it] ?: notFound }),
-        ),
+        ) + (if (asked == null) mapOf("complete" to JsonValue.Bool(true)) else emptyMap()),
       )
       completion(TransportResponse(200, body = answer.serialized().toByteArray()))
       return

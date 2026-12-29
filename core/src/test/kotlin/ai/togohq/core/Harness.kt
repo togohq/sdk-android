@@ -43,14 +43,35 @@ internal class FakeNetwork : Transport {
 
   fun answerAssign() {
     val (body, completion) = heldAssign.removeAt(0)
+    completion(respondAssign(body))
+  }
+
+  /** The held request answered with [assign] exactly as built: no `complete` added. */
+  fun answerAssignRaw() {
+    val (body, completion) = heldAssign.removeAt(0)
     completion(assign(body))
+  }
+
+  /** [assign]'s answer, marked `complete` for a request with no names, as the service marks it. */
+  fun respondAssign(request: JsonValue.Obj): TransportResponse {
+    val response = assign(request)
+    if (request["experiments"] != null) return response
+    val body = response.body ?: return response
+    val obj = try {
+      JsonValue.parse(body) as? JsonValue.Obj
+    } catch (_: JsonParseException) {
+      null
+    } ?: return response
+    return TransportResponse(
+      response.status, body = JsonValue.Obj(obj.values + ("complete" to JsonValue.Bool(true))).serialized().toByteArray(),
+    )
   }
 
   override fun post(url: URL, writeKey: String, body: ByteArray, completion: (TransportResponse) -> Unit) {
     if (url.path.endsWith("v1/assignments")) {
       val json = JsonValue.parse(body) as JsonValue.Obj
       assignRequests.add(json)
-      if (holdsAssign) heldAssign.add(json to completion) else completion(assign(json))
+      if (holdsAssign) heldAssign.add(json to completion) else completion(respondAssign(json))
       return
     }
     sent.add(JsonValue.parse(body) as JsonValue.Obj)

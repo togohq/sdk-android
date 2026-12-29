@@ -126,20 +126,25 @@ class ExperimentsTest {
     val h = Harness()
     online(h)
     get(h)
-    h.engine.identify("u_1")
     val requests = h.network.assignRequests.size
     online(h, mapOf("checkout" to Triple("active", "a", true)))
-    assertEquals("a", get(h)?.variant)
+    h.engine.identify("u_1")
+    // identify() itself asks for the signed-in user's complete set.
     assertEquals(requests + 1, h.network.assignRequests.size)
     assertEquals(str("u_1"), h.network.assignRequests.last()["userId"])
+    assertNull(h.network.assignRequests.last()["experiments"])
+    assertEquals("a", get(h)?.variant)
+    assertEquals("answered from that request", requests + 1, h.network.assignRequests.size)
   }
 
   @Test fun resetStartsAnEmptyStoreAndNeverCountsTheSameUnitTwice() {
     val h = Harness()
     h.network.assign = { FakeNetwork.assignments(inB, unit = "device_id") }
     get(h)
+    offline(h) // So the fetch reset() makes leaves nothing to read.
     h.engine.reset()
     assertNull("the answers went with the visitor", h.engine.cachedExperiment("checkout"))
+    h.network.assign = { FakeNetwork.assignments(inB, unit = "device_id") }
     h.engine.track("after_reset")
     get(h)
     h.flushAll()
@@ -203,7 +208,7 @@ class ExperimentsTest {
     h.start()
     online(h, mapOf("onboarding" to Triple("active", "short", true)))
     h.foreground()
-    assertEquals(JsonValue.Arr(listOf(str("onboarding"))), h.network.assignRequests.last()["experiments"])
+    assertNull("every experiment, in one request", h.network.assignRequests.last()["experiments"])
     h.flushAll()
     assertTrue("a preload is not an exposure", entered(h).isEmpty())
     offline(h)
@@ -329,7 +334,7 @@ class ExperimentsTest {
     assertNotNull(body.string("anonymousId"))
     assertNotNull(body.string("deviceId"))
     assertEquals(str("u_9"), body["userId"])
-    assertEquals(JsonValue.Arr(listOf(str("checkout"))), body["experiments"])
+    assertNull("the complete set: no names", body["experiments"])
   }
 
   @Test fun aNameTheServerCannotHoldIsNotFoundWithNoRequest() {
@@ -353,6 +358,115 @@ class ExperimentsTest {
     val h = Harness(experimentStore = MemoryExperimentStore("{not json".toByteArray()))
     online(h)
     assertEquals("b", get(h)?.variant)
+  }
+
+  // The complete set: one request answers every experiment.
+
+  @Test fun appOpenedAnswersEveryExperimentFromOneRequest() {
+    val h = Harness(lifecycle = true)
+    online(h, mapOf("checkout" to Triple("active", "b", true), "unlisted" to Triple("active", "x", true)))
+    h.foreground()
+    assertEquals(1, h.network.assignRequests.size)
+    assertEquals("b", get(h)?.variant)
+    assertEquals("x", get(h, "unlisted")?.variant)
+    assertEquals("x", h.engine.cachedExperiment("unlisted")?.variant)
+    assertEquals("no call asked again", 1, h.network.assignRequests.size)
+  }
+
+  @Test fun aNameMissingFromTheCompleteSetIsNotFoundAtOnceAndAskedForOnce() {
+    val h = Harness(lifecycle = true)
+    online(h)
+    h.foreground()
+    h.network.holdsAssign = true // The background ask must not be what answers.
+    assertEquals(TogoExperimentStatus.NOT_FOUND, get(h, "draft_in_prod")?.status)
+    assertEquals(TogoExperimentStatus.NOT_FOUND, h.engine.cachedExperiment("draft_in_prod")?.status)
+    val named = h.network.assignRequests.mapNotNull { it["experiments"] }
+    assertEquals(listOf(JsonValue.Arr(listOf(str("draft_in_prod")))), named)
+    online(h, mapOf("draft_in_prod" to Triple("not_found", null, false))) // As the service answers a name.
+    h.network.answerAssign()
+    assertEquals(TogoExperimentStatus.NOT_FOUND, get(h, "draft_in_prod")?.status)
+    assertEquals("asked by name once", 2, h.network.assignRequests.size)
+  }
+
+  @Test fun anExperimentStartedAfterTheSetStaysNotFoundForTheSession() {
+    val h = Harness(lifecycle = true)
+    online(h)
+    h.foreground()
+    // Started since the set was fetched: the background ask answers with a variant…
+    online(h, mapOf("late" to Triple("active", "b", true)))
+    assertEquals(TogoExperimentStatus.NOT_FOUND, get(h, "late")?.status)
+    // …which never turns a user who was shown the default into one in the test.
+    assertEquals(TogoExperimentStatus.NOT_FOUND, get(h, "late")?.status)
+    assertEquals(TogoExperimentStatus.NOT_FOUND, h.engine.cachedExperiment("late")?.status)
+    h.flushAll()
+    assertEquals(0, entered(h).size)
+  }
+
+  @Test fun aSlowFirstFetchStillServesTheNextCall() {
+    // 2026-12-27: a first request slower than 800 ms gave the default, uncounted.
+    val h = Harness(lifecycle = true)
+    online(h)
+    h.network.holdsAssign = true
+    h.foreground()
+    val early = ArrayList<TogoExperiment>()
+    val joined = ArrayList<TogoExperiment>()
+    h.engine.getExperiment("checkout") { early.add(it) }
+    h.engine.getExperiment("checkout") { joined.add(it) }
+    assertEquals("both calls joined the launch's request", 1, h.network.assignRequests.size)
+    h.executor.fire(0.8)
+    assertEquals(listOf(unavailable), early)
+    h.network.answerAssign()
+    assertEquals("b", get(h)?.variant)
+    assertEquals(1, h.network.assignRequests.size)
+    h.flushAll()
+    assertEquals(1, entered(h).size)
+  }
+
+  @Test fun aCallWaitingOnTheFetchIsAnsweredWhenItLands() {
+    val h = Harness(lifecycle = true)
+    online(h)
+    h.network.holdsAssign = true
+    h.foreground()
+    val results = ArrayList<TogoExperiment>()
+    h.engine.getExperiment("checkout") { results.add(it) }
+    assertTrue(results.isEmpty())
+    h.network.answerAssign()
+    assertEquals("b", results.single().variant)
+  }
+
+  @Test fun anAnonymousFetchInFlightAtIdentifyNeverFillsTheMembersStore() {
+    val h = Harness(lifecycle = true)
+    online(h, mapOf("pro" to Triple("active", "a", true)))
+    h.network.holdsAssign = true
+    h.foreground()
+    h.engine.identify("member_1")
+    assertEquals(2, h.network.assignRequests.size)
+    h.network.answerAssign() // The anonymous answer lands after identify().
+    assertNull("someone else's set", h.engine.cachedExperiment("pro"))
+    online(h, mapOf("pro" to Triple("active", "b", true)))
+    h.network.answerAssign()
+    assertEquals("b", h.engine.cachedExperiment("pro")?.variant)
+  }
+
+  @Test fun anAnswerNotMarkedCompleteIsNeverReadAsEveryExperiment() {
+    val h = Harness(lifecycle = true)
+    // A service that predates the complete set answers without the flag; the
+    // harness adds it to an answer it builds, so this one is sent raw.
+    h.network.holdsAssign = true
+    h.foreground()
+    h.network.assign = { TransportResponse(200, body = """{"maxAgeSeconds":3600,"assignments":{}}""".toByteArray()) }
+    h.network.answerAssignRaw()
+    assertNull(h.engine.cachedExperiment("checkout"))
+  }
+
+  @Test fun aTestKeyStillAsksByNameOnEveryCall() {
+    val h = Harness(writeKey = "togo_pkt_test0000000000", lifecycle = true)
+    online(h)
+    h.foreground()
+    assertTrue(h.network.assignRequests.all { it["experiments"] != null })
+    get(h)
+    get(h)
+    assertEquals(2, h.network.assignRequests.count { it["experiments"] == JsonValue.Arr(listOf(str("checkout"))) })
   }
 
   @Test fun theUnitHashMatchesTheBrowsers() {

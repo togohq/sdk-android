@@ -5,6 +5,20 @@ Every notable change to the Togo AI Android SDK, `ai.togohq:sdk-android`. The fo
 [Semantic Versioning](https://semver.org/): each version is published to
 `https://maven.togohq.ai` and tagged in this repository.
 
+## [1.5.0] - 2026-12-29
+
+Version 1.5.0 improves experiment fetching and session handling for consistent results.
+
+### Added
+
+- Every experiment is now fetched in one request when the app comes to the foreground and when the
+  identity changes.
+
+### Fixed
+
+- **`getExperiment()`** now keeps answering `not_found` for the rest of the session for an experiment
+  the server did not return, so a later fetch cannot record an exposure under a different answer.
+
 ## [1.4.1] - 2026-12-05
 
 Version 1.4.1 ensures no event ID is returned when consent is denied, aligning with other SDKs.

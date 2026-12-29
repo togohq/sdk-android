@@ -31,6 +31,8 @@ import org.robolectric.shadows.ShadowBuild
 internal class RecordingTransport : Transport {
   val sent: MutableList<JsonValue.Obj> = Collections.synchronizedList(ArrayList())
   override fun post(url: URL, writeKey: String, body: ByteArray, completion: (TransportResponse) -> Unit) {
+    // The experiments fetch `$app_opened`, identify() and reset() make: not an upload, and offline.
+    if (url.path.endsWith("v1/assignments")) return completion(TransportResponse(null))
     sent.add(JsonValue.parse(body) as JsonValue.Obj)
     completion(TransportResponse(202, body = "{}".toByteArray()))
   }

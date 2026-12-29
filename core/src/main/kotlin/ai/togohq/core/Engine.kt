@@ -36,8 +36,8 @@ internal data class EngineOptions(
   /** Where `getExperiment()` asks: the assignment service. */
   val assignEndpoint: String = Experiments.DEFAULT_ENDPOINT,
   /**
-   * Experiment names fetched at each `$app_opened` without an exposure, so the
-   * first `getExperiment()` of a launch does not wait.
+   * Not needed: every experiment is fetched at each `$app_opened`. Still accepted;
+   * only a test key, which asks by name, fetches these ahead.
    */
   val experiments: List<String> = emptyList(),
   /**
@@ -242,7 +242,9 @@ internal class Engine(
       record = record.copy(userId = id)
       save()
     }
-    return submit(Wire.identifyEvent, emptyMap(), null, null, eventId = eventId)
+    val sent = submit(Wire.identifyEvent, emptyMap(), null, null, eventId = eventId)
+    if (!disabled) assignments.idsChanged()
+    return sent
   }
 
   /** Whether [identify] changes nothing for this id. Reads no state. */
@@ -309,6 +311,7 @@ internal class Engine(
   fun reset() {
     loadIfPermitted()
     resetIdentity()
+    if (!disabled) assignments.idsChanged()
   }
 
   fun setConsent(next: TogoConsent) {

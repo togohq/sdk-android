@@ -27,7 +27,8 @@ internal class AssignTransport : Transport {
   override fun post(url: URL, writeKey: String, body: ByteArray, completion: (TransportResponse) -> Unit) {
     if (!url.path.endsWith("v1/assignments")) return completion(TransportResponse(202, body = "{}".toByteArray()))
     assignUrls.add(url)
-    val answer = """{"maxAgeSeconds":3600,"assignments":{"checkout":""" +
+    // `complete` on every answer: a named one ignores it, the complete set needs it.
+    val answer = """{"maxAgeSeconds":3600,"complete":true,"assignments":{"checkout":""" +
       """{"status":"active","variant":"b","participating":true,"unit":"anonymous_id"}}}"""
     completion(TransportResponse(200, body = answer.toByteArray()))
   }

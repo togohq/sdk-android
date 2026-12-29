@@ -15,6 +15,8 @@ internal interface ExperimentStore {
   fun read(): ByteArray?
   fun write(data: ByteArray)
   fun remove()
+  /** Whether a file is there, readable or not: [read] is `null` for both an absent file and a locked one. */
+  fun exists(): Boolean
 }
 
 internal class MemoryExperimentStore(data: ByteArray? = null) : ExperimentStore {
@@ -28,6 +30,7 @@ internal class MemoryExperimentStore(data: ByteArray? = null) : ExperimentStore 
   override fun remove() {
     data = null
   }
+  override fun exists(): Boolean = data != null
 }
 
 internal class FileExperimentStore(private val file: File) : ExperimentStore {
@@ -49,6 +52,8 @@ internal class FileExperimentStore(private val file: File) : ExperimentStore {
   override fun remove() {
     file.delete()
   }
+
+  override fun exists(): Boolean = file.exists()
 }
 
 /**
@@ -68,6 +73,15 @@ internal class FileExperimentStore(private val file: File) : ExperimentStore {
  *   never comes to the front records neither.
  * - **A refresh on every `$app_opened`**, and an answer pinned for the
  *   session, so a refresh that lands mid-session changes the next one.
+ *
+ * **One request answers every experiment.** The refresh asks with no names, and
+ * the service answers with every active and finished experiment, marked
+ * `complete`; `identify()` and `reset()` ask again. A name missing from a
+ * complete set does not exist, so it answers `not_found` at once — asked for
+ * once by name in the background, so the service still sees production call a
+ * draft. Asking by name on the call that needs the answer instead gave a device
+ * far from the edge the default path, uncounted, whenever the first request was
+ * slow. A test key still asks by name on every call.
  *
  * Confined to the engine's executor, like the engine.
  */
@@ -109,6 +123,12 @@ internal class Experiments(
     val entered: MutableMap<String, String> = LinkedHashMap(),
     /** The once-only record, `name:hash of the unit's value`, oldest first. Hashed so a `userId` is not left behind. */
     val once: MutableList<String> = ArrayList(),
+    /**
+     * `entries` is the service's complete set for these ids: a name missing from it
+     * does not exist. Only a response marked `complete` sets it, because a name
+     * missing from a named answer was only not asked.
+     */
+    var complete: Boolean = false,
   )
 
   private val url: URL? = try {
@@ -143,6 +163,9 @@ internal class Experiments(
    */
   private data class Pending(val name: String, val variant: String, val unit: String?, val ids: Ids)
   private val pending = ArrayList<Pending>()
+  /** The complete fetch in flight, and whose: every later call joins it. */
+  private class Full(val ids: Ids, val callbacks: MutableList<() -> Unit> = ArrayList())
+  private var full: Full? = null
 
   // The surface.
 
@@ -160,9 +183,36 @@ internal class Experiments(
     if (!test) {
       val entry = current(name, ids)
       if (entry != null) {
-        if (stale(entry)) refresh(listOf(name))
+        if (stale(entry)) fetchAll(ids)
         return completion(answer(name, entry, ids))
       }
+      if (load(ids).complete && full?.ids != ids) return completion(notFound(name, ids))
+      // No complete set yet, or one on its way: wait for it, within 800 ms. Every
+      // call joins the same request.
+      var waited = false
+      val stop = executor.after(TIMEOUT_SECONDS) {
+        if (!waited) {
+          waited = true
+          completion(TogoExperiment.unavailable(name))
+        }
+      }
+      fetchAll(ids) {
+        if (!waited) {
+          waited = true
+          stop()
+          val now = ids()
+          val found = now?.let { current(name, it) }
+          completion(
+            when {
+              now == null -> TogoExperiment.unavailable(name)
+              found != null -> answer(name, found, now)
+              load(now).complete -> notFound(name, now)
+              else -> TogoExperiment.unavailable(name)
+            },
+          )
+        }
+      }
+      return
     }
     // Whichever comes first answers: the timer or the network. Both run on the executor.
     var done = false
@@ -186,15 +236,19 @@ internal class Experiments(
   fun cached(name: String): TogoExperiment? {
     if (!valid(name)) return null
     val ids = ids() ?: return null
-    val entry = current(name, ids) ?: return null
+    val entry = current(name, ids) ?: return if (!test && load(ids).complete) notFound(name, ids) else null
     return answer(name, entry, ids)
   }
 
-  /** Fetch without recording an exposure: what has no answer, or an old one. */
+  /** Fetch without recording an exposure: the complete set unless one is stored, or under a test key the names given. */
   fun preload(names: List<String>) {
     // Nothing to fetch mints nothing: `ids()` is the first permitted write.
     if (names.none(::valid) || !humanPresent()) return
     val ids = ids() ?: return
+    if (!test) {
+      if (!load(ids).complete) fetchAll(ids)
+      return
+    }
     val doc = load(ids)
     refresh(names.filter { valid(it) && (test || doc.entries[it]?.let(::stale) ?: true) })
   }
@@ -211,12 +265,26 @@ internal class Experiments(
     val due = ArrayList(pending)
     pending.clear()
     for (exposure in due) if (exposure.ids == ids) record(exposure.name, exposure.variant, exposure.unit, ids)
+    if (!test) return fetchAll(ids)
     val doc = load(ids)
     val all = LinkedHashSet<String>()
     all.addAll(doc.entries.keys)
     all.addAll(doc.entered.keys)
     preload.filterTo(all, ::valid)
     refresh(all.toList())
+  }
+
+  /**
+   * After `identify()` or `reset()`: the new unit's complete set, at once, so a
+   * `user_id` experiment read just after sign-in finds the answer or its request.
+   * Only with someone in front: a launch or a push asks at the next `$app_opened`.
+   * Not while the file is there and cannot be read — a locked device in Direct
+   * Boot: saving the answer then would write over the once-only record unread.
+   */
+  fun idsChanged() {
+    if (test || !humanPresent()) return
+    if (doc == null && read() == null && store.exists()) return
+    fetchAll(ids() ?: return)
   }
 
   /** The stamp for an ordinary event tracked now, or `null` for none. A `$` event carries none. */
@@ -230,6 +298,7 @@ internal class Experiments(
 
   /** Consent withdrawal: everything goes, the file included. */
   fun clear() {
+    full = null
     memory = Doc()
     pending.clear()
     seenThisProcess.clear()
@@ -241,6 +310,7 @@ internal class Experiments(
 
   /** `reset()`: answers and stamps go, the record of who has entered stays. */
   fun forgetIdentity() {
+    full = null
     memory = Doc()
     pending.clear()
     seenThisProcess.clear()
@@ -287,6 +357,19 @@ internal class Experiments(
       pinned.clear()
       pinnedFor = key
     }
+  }
+
+  /**
+   * From a complete set: no such experiment, pinned for the session like any answer, so an
+   * experiment started meanwhile never flips a user mid-session — it reaches them with the next
+   * session's set. Asked once by name in the background, so the service still sees production
+   * call a draft.
+   */
+  private fun notFound(name: String, ids: Ids): TogoExperiment {
+    ask(name) {}
+    // Never stale by itself: the session ending is what replaces it.
+    val entry = Entry(TogoExperimentStatus.NOT_FOUND, null, false, null, clock.wallMs(), PINNED_FOR_SESSION)
+    return answer(name, entry, ids)
   }
 
   private fun stale(entry: Entry): Boolean {
@@ -356,6 +439,31 @@ internal class Experiments(
     if (batch.size == 1) executor.execute { send() }
   }
 
+  /** The complete fetch for these ids: joins the one in flight, or starts one. [callback] runs on the executor when it settles. */
+  private fun fetchAll(ids: Ids, callback: (() -> Unit)? = null) {
+    full?.let {
+      if (it.ids == ids) {
+        callback?.let(it.callbacks::add)
+        return
+      }
+    }
+    val request = Full(ids)
+    callback?.let(request.callbacks::add)
+    full = request
+    val url = url
+    val done = {
+      if (full === request) full = null
+      request.callbacks.forEach { it() }
+    }
+    if (url == null) return done()
+    transport.post(url, writeKey, body(ids, null)) { response ->
+      executor.execute {
+        received(response, null, ids)
+        done()
+      }
+    }
+  }
+
   private fun send() {
     val names = ArrayList(batch)
     batch.clear()
@@ -363,23 +471,31 @@ internal class Experiments(
     val url = url
     if (ids == null || url == null) return resolve(names, emptyMap())
     for (chunk in names.chunked(MAX_NAMES_PER_REQUEST)) {
-      val body = LinkedHashMap<String, JsonValue>()
-      body["anonymousId"] = JsonValue.Str(ids.anonymousId)
-      body["deviceId"] = JsonValue.Str(ids.deviceId)
-      ids.userId?.let { body["userId"] = JsonValue.Str(it) }
-      body["experiments"] = JsonValue.Arr(chunk.map { JsonValue.Str(it) })
-      val bytes = JsonValue.Obj(body).serialized().toByteArray(Charsets.UTF_8)
-      transport.post(url, writeKey, bytes) { response -> executor.execute { received(response, chunk, ids) } }
+      transport.post(url, writeKey, body(ids, chunk)) { response ->
+        executor.execute { resolve(chunk, received(response, chunk, ids)) }
+      }
     }
+  }
+
+  /** `names == null` asks for every experiment. */
+  private fun body(ids: Ids, names: List<String>?): ByteArray {
+    val body = LinkedHashMap<String, JsonValue>()
+    body["anonymousId"] = JsonValue.Str(ids.anonymousId)
+    body["deviceId"] = JsonValue.Str(ids.deviceId)
+    ids.userId?.let { body["userId"] = JsonValue.Str(it) }
+    names?.let { body["experiments"] = JsonValue.Arr(it.map { name -> JsonValue.Str(name) }) }
+    return JsonValue.Obj(body).serialized().toByteArray(Charsets.UTF_8)
   }
 
   /**
    * Offline, a 503 or a garbled body is `unavailable` for a name with nothing
    * stored, and the stored answer for one that has it. And the answer belongs to
    * the ids it was asked for: a reset() or identify() that landed while it was
-   * in flight means someone else's variant.
+   * in flight means someone else's variant. `names == null` is the complete set,
+   * saved whole, and only from a response that says it is complete. Returns what
+   * it saved.
    */
-  private fun received(response: TransportResponse, names: List<String>, askedFor: Ids) {
+  private fun received(response: TransportResponse, names: List<String>?, askedFor: Ids): Map<String, Entry> {
     val status = response.status
     val body = response.body
     val json = if (status != null && status in 200..299 && body != null) {
@@ -392,10 +508,15 @@ internal class Experiments(
       null
     }
     val assignments = json?.get("assignments") as? JsonValue.Obj
-    if (json == null || assignments == null || ids() != askedFor) return resolve(names, emptyMap())
+    if (json == null || assignments == null || ids() != askedFor) return emptyMap()
+    if (names == null && json["complete"] != JsonValue.Bool(true)) return emptyMap()
     val now = clock.wallMs()
     val ttl = (json["maxAgeSeconds"] as? JsonValue.Int)?.value ?: 0
     val doc = load(askedFor)
+    if (names == null) {
+      doc.entries.clear()
+      doc.complete = true
+    }
     val answers = HashMap<String, Entry>()
     for ((name, value) in assignments.values) {
       val answer = value as? JsonValue.Obj ?: continue
@@ -411,7 +532,7 @@ internal class Experiments(
       if (status == TogoExperimentStatus.FINISHED) doc.entered.remove(name)
     }
     save(doc)
-    resolve(names, answers)
+    return answers
   }
 
   private fun resolve(names: List<String>, answers: Map<String, Entry>) {
@@ -428,6 +549,7 @@ internal class Experiments(
     } else if (doc.userId != ids.userId) {
       doc.userId = ids.userId
       doc.entries.clear()
+      doc.complete = false
     }
     this.doc = doc
     return doc
@@ -456,6 +578,7 @@ internal class Experiments(
     for ((name, value) in entries.values) entryFrom(value)?.let { doc.entries[name] = it }
     for ((name, value) in entered.values) (value as? JsonValue.Str)?.let { doc.entered[name] = it.value }
     (json["n"] as? JsonValue.Arr)?.values?.forEach { (it as? JsonValue.Str)?.let { s -> doc.once.add(s.value) } }
+    doc.complete = json["c"] == JsonValue.Bool(true)
     return doc
   }
 
@@ -487,10 +610,13 @@ internal class Experiments(
     })
     o["x"] = JsonValue.Obj(entered.mapValues { JsonValue.Str(it.value) })
     o["n"] = JsonValue.Arr(once.map { JsonValue.Str(it) })
+    if (complete) o["c"] = JsonValue.Bool(true)
     return JsonValue.Obj(o)
   }
 
   companion object {
+    /** A `not_found` pinned for the session has no age of its own: about 35,000 years. */
+    private const val PINNED_FOR_SESSION = 1L shl 40
     /** Past this a call answers `unavailable`; a later answer still fills the cache. */
     const val TIMEOUT_SECONDS = 0.8
     /** The Worker's `ASSIGNMENT_MAX_EXPERIMENTS`: above it the request is refused whole. */

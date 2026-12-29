@@ -52,9 +52,10 @@ public class TogoConfig private constructor(builder: Builder) {
    */
   public val onError: TogoErrorListener? = builder.onError
   /**
-   * The experiments this app branches on, fetched whenever the app comes to
-   * the foreground, so the first `getExperiment()` — or a `cachedExperiment()`
-   * later, offline — has an answer. Fetching records no exposure.
+   * Not needed: every experiment the project runs is fetched whenever the app
+   * comes to the foreground, so the first `getExperiment()` — or a
+   * `cachedExperiment()` later, offline — has an answer. Still accepted.
+   * Fetching records no exposure.
    */
   public val experiments: List<String> = builder.experiments
   /** Where experiment assignments come from. Defaults to the production service. */
